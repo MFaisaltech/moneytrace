@@ -65,6 +65,10 @@ contract DonationTracker {
     mapping(uint256 => mapping(address => uint256)) private donorContributions;
     // Track whether a donor has already claimed a refund
     mapping(uint256 => mapping(address => bool)) private refundClaimed;
+    // Track approved reviewers per campaign and their allocation approvals
+    mapping(uint256 => mapping(address => bool)) private approvedReviewers;
+    mapping(uint256 => mapping(uint256 => mapping(address => bool))) private allocationApprovals;
+    mapping(uint256 => mapping(uint256 => uint256)) private allocationApprovalCount;
 
     // -- Events --------------------------------------------------------------
 
@@ -113,6 +117,13 @@ contract DonationTracker {
         uint256 timestamp
     );
 
+    event AllocationApproved(
+        uint256 indexed campaignId,
+        uint256 indexed allocationIndex,
+        address indexed reviewer,
+        uint256 timestamp
+    );
+
     // -- Custom errors -------------------------------------------------------
 
     error CampaignNotFound(uint256 campaignId);
@@ -131,6 +142,13 @@ contract DonationTracker {
     error NothingToRefund(uint256 campaignId, address donor);
     error RefundAlreadyClaimed(uint256 campaignId, address donor);
     error TransferFailed();
+    error TooManyReviewers(uint256 count);
+    error InvalidReviewer();
+    error DuplicateReviewer(address reviewer);
+    error NotApprovedReviewer(uint256 campaignId);
+    error AllocationAlreadyApproved(uint256 campaignId, uint256 allocationIndex, address reviewer);
+    error InsufficientApprovals(uint256 current, uint256 required);
+    error GoalNotReachedBeforeDeadline(uint256 campaignId);
 
     // -- Campaign management -------------------------------------------------
 
@@ -138,16 +156,28 @@ contract DonationTracker {
     /// @param descriptionHash SHA-256 hash of off-chain campaign details
     /// @param goalAmount Funding target in wei
     /// @param deadline Unix timestamp after which donations close and refunds open
+    /// @param reviewers Approved reviewer addresses (maximum 3)
     /// @return campaignId The newly created campaign's identifier
     function createCampaign(
         bytes32 descriptionHash,
         uint256 goalAmount,
-        uint256 deadline
+        uint256 deadline,
+        address[] calldata reviewers
     ) external returns (uint256 campaignId) {
         if (goalAmount == 0) revert GoalMustBePositive();
         if (deadline <= block.timestamp) revert DeadlineInPast();
+        if (reviewers.length > 3) revert TooManyReviewers(reviewers.length);
 
         campaignId = nextCampaignId++;
+
+        for (uint256 i = 0; i < reviewers.length; i++) {
+            address reviewer = reviewers[i];
+            if (reviewer == address(0)) revert InvalidReviewer();
+            if (approvedReviewers[campaignId][reviewer]) {
+                revert DuplicateReviewer(reviewer);
+            }
+            approvedReviewers[campaignId][reviewer] = true;
+        }
 
         campaigns[campaignId] = Campaign({
             creator: msg.sender,
@@ -231,6 +261,37 @@ contract DonationTracker {
         );
     }
 
+    /// @notice Approve an allocation as an approved campaign reviewer.
+    /// @param campaignId The campaign containing the allocation
+    /// @param allocationIndex Index of the allocation to approve
+    function approveAllocation(
+        uint256 campaignId,
+        uint256 allocationIndex
+    ) external {
+        Campaign storage c = campaigns[campaignId];
+        if (!c.exists) revert CampaignNotFound(campaignId);
+        if (!approvedReviewers[campaignId][msg.sender]) {
+            revert NotApprovedReviewer(campaignId);
+        }
+        if (allocationIndex >= allocations[campaignId].length) {
+            revert InvalidAllocationIndex(
+                allocationIndex, allocations[campaignId].length
+            );
+        }
+        if (allocationApprovals[campaignId][allocationIndex][msg.sender]) {
+            revert AllocationAlreadyApproved(
+                campaignId, allocationIndex, msg.sender
+            );
+        }
+
+        allocationApprovals[campaignId][allocationIndex][msg.sender] = true;
+        allocationApprovalCount[campaignId][allocationIndex] += 1;
+
+        emit AllocationApproved(
+            campaignId, allocationIndex, msg.sender, block.timestamp
+        );
+    }
+
     /// @notice Disburse allocated funds to a recipient.
     ///         Triggers the actual ETH transfer and records the disbursement.
     /// @param campaignId The campaign to disburse from
@@ -253,6 +314,16 @@ contract DonationTracker {
         if (allocationIndex >= allocations[campaignId].length) {
             revert InvalidAllocationIndex(
                 allocationIndex, allocations[campaignId].length
+            );
+        }
+
+        if (c.totalDonated < c.goalAmount && block.timestamp <= c.deadline) {
+            revert GoalNotReachedBeforeDeadline(campaignId);
+        }
+
+        if (allocationApprovalCount[campaignId][allocationIndex] < 2) {
+            revert InsufficientApprovals(
+                allocationApprovalCount[campaignId][allocationIndex], 2
             );
         }
 
@@ -384,5 +455,20 @@ contract DonationTracker {
         Campaign storage c = campaigns[campaignId];
         if (!c.exists) revert CampaignNotFound(campaignId);
         return c.totalDonated - c.totalDisbursed - c.totalRefunded;
+    }
+
+    /// @notice Check whether an address is an approved reviewer for a campaign.
+    function isApprovedReviewer(uint256 campaignId, address reviewer)
+        external view returns (bool)
+    {
+        return approvedReviewers[campaignId][reviewer];
+    }
+
+    /// @notice Get the number of reviewer approvals for a campaign allocation.
+    function getAllocationApprovalCount(
+        uint256 campaignId,
+        uint256 allocationIndex
+    ) external view returns (uint256) {
+        return allocationApprovalCount[campaignId][allocationIndex];
     }
 }

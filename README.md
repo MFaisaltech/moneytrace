@@ -1,6 +1,6 @@
-# Transparent Charitable Donation Tracking
+# AidTrace (Transparent Charitable Donation Tracking)
 
-A smart contract protocol for real-time fund accountability in charitable giving.
+A smart contract protocol for real-time fund accountability in charitable giving. Campaigns support up to three approved reviewers designated at creation, requiring at least two reviewer approvals per allocation—and either meeting the funding goal or passing the deadline—before funds can be disbursed.
 
 ## Quick Start
 

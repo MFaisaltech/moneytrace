@@ -62,7 +62,7 @@ create_funded_account() {
     local amount="${2:-100}"
 
     local output
-    output=$("${ETH_STARTER_PACK_DIR}/eth.sh" create-account "$amount" 2>/dev/null)
+    output=$(sh "${ETH_STARTER_PACK_DIR}/eth.sh" create-account "$amount" 2>/dev/null)
 
     # eth.sh output: "  Address: 0x..." and "  Private key: 0x..."
     local address
@@ -89,6 +89,24 @@ JSONEOF
     curl -s -X POST "${EVM_RPC_URL}" \
         -H "Content-Type: application/json" \
         -d "$payload" > /dev/null
+
+    # Ensure account balance is set on the local node (Docker Compose progress output
+    # on stderr can interfere with eth.sh's internal address/JSON parsing).
+    local wei_hex
+    wei_hex=$(python3 -c "print('0x' + format(int('${amount}') * 10**18, 'x'))")
+    local bal_payload
+    bal_payload=$(cat <<JSONEOF
+{
+    "jsonrpc": "2.0",
+    "method": "hardhat_setBalance",
+    "params": ["${address}", "${wei_hex}"],
+    "id": 1
+}
+JSONEOF
+)
+    curl -s -X POST "${EVM_RPC_URL}" \
+        -H "Content-Type: application/json" \
+        -d "$bal_payload" > /dev/null
 
     echo "$address"
 }
@@ -323,9 +341,10 @@ JSONEOF
 # ── ABI encoding ─────────────────────────────────────────────
 
 # Function selectors (keccak256 of signature, first 4 bytes)
-SEL_CREATE_CAMPAIGN="1bde12ef"       # createCampaign(bytes32,uint256,uint256)
+SEL_CREATE_CAMPAIGN="b750f18b"       # createCampaign(bytes32,uint256,uint256,address[])
 SEL_DONATE="09a39425"                # donate(uint256,bytes32)
 SEL_ALLOCATE="dc5ec2d1"              # allocate(uint256,uint256,bytes32,bytes32)
+SEL_APPROVE_ALLOCATION="c7f10add"    # approveAllocation(uint256,uint256)
 SEL_DISBURSE="49e706cf"              # disburse(uint256,address,uint256,uint256,bytes32)
 SEL_FINALIZE="6b5ca27d"              # finalizeCampaign(uint256)
 SEL_REFUND="278ecde1"                # refund(uint256)

@@ -67,6 +67,15 @@ info "Recipient 1:" "$RECIP1"
 RECIP2=$(create_funded_account "recipient2" 0)
 info "Recipient 2:" "$RECIP2"
 
+REV1=$(create_funded_account "reviewer1" 10)
+info "Reviewer 1:" "$REV1"
+
+REV2=$(create_funded_account "reviewer2" 10)
+info "Reviewer 2:" "$REV2"
+
+REV3=$(create_funded_account "reviewer3" 10)
+info "Reviewer 3:" "$REV3"
+
 # Set EVM_ACCOUNT for lib.sh functions (deploy, send_tx default sender)
 EVM_ACCOUNT="$CHARITY"
 echo ""
@@ -75,9 +84,12 @@ section "Setup: Compiling and Deploying Contract"
 
 step "Compiling DonationTracker.sol via starter pack hardhat container..."
 
+DOCKER_CONTRACT_DIR=$(echo "$CONTRACT_DIR" | sed -E 's|^/([a-zA-Z])/|\U\1:/|')
+DOCKER_COMPOSE_FILE=$(echo "${ETH_STARTER_PACK_DIR}/compose.yml" | sed -E 's|^/([a-zA-Z])/|\U\1:/|')
+
 set +e
-EVM_BYTECODE=$(docker compose -f "${ETH_STARTER_PACK_DIR}/compose.yml" run --rm \
-    -v "${CONTRACT_DIR}:/tmp/contract" \
+EVM_BYTECODE=$(MSYS_NO_PATHCONV=1 docker compose -f "${DOCKER_COMPOSE_FILE}" run --rm \
+    -v "${DOCKER_CONTRACT_DIR}:/tmp/contract" \
     hardhat sh -c '
         npm install --no-save solc@0.8.28 >/dev/null 2>&1 &&
         node -e "
@@ -195,7 +207,7 @@ info "Goal:" "${GOAL_ETH} ETH"
 info "Deadline:" "${DEADLINE} ($(( DEADLINE_OFFSET / 86400 )) days from now)"
 echo ""
 
-CALLDATA="0x${SEL_CREATE_CAMPAIGN}$(strip_0x "$DESC_HASH")$(uint256 "$GOAL_WEI")$(uint256 "$DEADLINE")"
+CALLDATA="0x${SEL_CREATE_CAMPAIGN}$(strip_0x "$DESC_HASH")$(uint256 "$GOAL_WEI")$(uint256 "$DEADLINE")$(uint256 128)$(uint256 3)$(encode_address "$REV1")$(encode_address "$REV2")$(encode_address "$REV3")"
 TX=$(eth_send_tx "$CONTRACT" "$CALLDATA")
 GAS=$(eth_get_receipt "$TX")
 
@@ -306,6 +318,58 @@ ALLOC_RESULT=$(eth_call "$CONTRACT" "0x${SEL_GET_ALLOCATIONS}$(uint256 0)")
 info "Allocations:" "retrieved ($(( (${#ALLOC_RESULT} - 2) / 2 )) bytes of ABI data)"
 echo ""
 
+# -- Verify approval gate (disbursement requires 2 of 3 reviewer approvals) --
+try_disburse_expect_revert() {
+    local label="$1"
+    local calldata="$2"
+    local err_out
+    local rc
+
+    info "Attempt:" "Disburse allocation 0 (${label})..."
+    set +e
+    err_out=$(eth_send_tx "$CONTRACT" "$calldata" 2>&1 >/dev/null)
+    rc=$?
+    set -e
+
+    if [ $rc -eq 0 ]; then
+        error "Expected transaction to revert (${label}), but it succeeded!"
+        exit 1
+    fi
+    info "Revert:" "$(echo "$err_out" | sed 's/.*eth_sendTransaction failed: //')"
+    success "Reverted as expected (${label})."
+}
+
+step "Verifying approval gate on allocation 0..."
+DISB_TEST_CALLDATA="0x${SEL_DISBURSE}$(uint256 0)$(encode_address "$RECIP1")$(uint256 "$DISB1_WEI")$(uint256 0)$(strip_0x "$DISB1_EVIDENCE_HASH")"
+
+try_disburse_expect_revert "0 of 2 approvals" "$DISB_TEST_CALLDATA"
+echo ""
+
+CALLDATA="0x${SEL_APPROVE_ALLOCATION}$(uint256 0)$(uint256 0)"
+TX=$(eth_send_tx_from "$REV1" "$CONTRACT" "$CALLDATA")
+GAS=$(eth_get_receipt "$TX")
+success "Allocation 0 approved by Reviewer 1 (1/2 approvals). Gas used: ${GAS}"
+
+try_disburse_expect_revert "1 of 2 approvals" "$DISB_TEST_CALLDATA"
+echo ""
+
+# -- Reviewer approvals (2 of 3 required per allocation) --
+step "Completing reviewer approvals (2 of 3 reviewers)..."
+CALLDATA="0x${SEL_APPROVE_ALLOCATION}$(uint256 0)$(uint256 0)"
+TX=$(eth_send_tx_from "$REV2" "$CONTRACT" "$CALLDATA")
+GAS=$(eth_get_receipt "$TX")
+success "Allocation 0 approved by Reviewer 2. Gas used: ${GAS}"
+
+CALLDATA="0x${SEL_APPROVE_ALLOCATION}$(uint256 0)$(uint256 1)"
+TX=$(eth_send_tx_from "$REV1" "$CONTRACT" "$CALLDATA")
+GAS=$(eth_get_receipt "$TX")
+success "Allocation 1 approved by Reviewer 1. Gas used: ${GAS}"
+
+TX=$(eth_send_tx_from "$REV2" "$CONTRACT" "$CALLDATA")
+GAS=$(eth_get_receipt "$TX")
+success "Allocation 1 approved by Reviewer 2. Gas used: ${GAS}"
+echo ""
+
 # -- Step 9: Disburse to WaterTech Supplies --
 step "Step 9: Disburse ${DISB1_ETH} ETH to ${DISB1_LABEL}..."
 info "Recipient:" "${RECIP1}"
@@ -401,7 +465,7 @@ info "Deadline:" "${CAMP2_DEADLINE} (short deadline for demo)"
 info "Campaign ID:" "1"
 echo ""
 
-CALLDATA="0x${SEL_CREATE_CAMPAIGN}$(strip_0x "$CAMP2_DESC_HASH")$(uint256 "$CAMP2_GOAL_WEI")$(uint256 "$CAMP2_DEADLINE")"
+CALLDATA="0x${SEL_CREATE_CAMPAIGN}$(strip_0x "$CAMP2_DESC_HASH")$(uint256 "$CAMP2_GOAL_WEI")$(uint256 "$CAMP2_DEADLINE")$(uint256 128)$(uint256 0)"
 TX=$(eth_send_tx "$CONTRACT" "$CALLDATA")
 GAS=$(eth_get_receipt "$TX")
 success "Created. Gas used: ${GAS}"
